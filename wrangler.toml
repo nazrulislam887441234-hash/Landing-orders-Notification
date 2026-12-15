@@ -1,4 +1,4 @@
-name = "ghoti-order-notification"
+name = "landing-orders-notification"
 main = "src/index.js"
 compatibility_date = "2024-11-01"
 workers_dev = false
