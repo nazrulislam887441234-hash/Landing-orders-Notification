@@ -1,7 +1,6 @@
 /**
  * GHOTI MARKET — Telegram Order Notification Cloudflare Worker
  * Endpoint: POST https://order-notification.ghotimarket.com/orders/{OrderId}
- * FAST + ERROR LOGS to Firestore collection: logs
  */
 
 const ORDER_ID_REGEX = /^[A-Za-z0-9_-]{10,64}$/;
@@ -130,46 +129,6 @@ async function getFirestoreDocument(env, accessToken, collectionPath, docId) {
   return decodeFirestoreDocument(await res.json());
 }
 
-// --- NEW: গ্যারান্টি লগ লিখবে ---
-async function writeErrorLog(env, accessToken, { orderId, landingUserId, step, error }) {
-  try {
-    const projectId = env.FIREBASE_PROJECT_ID;
-    if (!projectId) return;
-    const logId = `${orderId}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    // PATCH না, POST + documentId — এইটা ১০০% ডকুমেন্ট বানায়
-    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/logs?documentId=${encodeURIComponent(logId)}`;
-    const nowIso = new Date().toISOString();
-    const res = await fetchWithTimeout(url, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        fields: {
-          orderId: { stringValue: String(orderId || "") },
-          landingUserId: { stringValue: String(landingUserId || "") },
-          step: { stringValue: String(step || "unknown") },
-          error: { stringValue: String(error || "Unknown error").slice(0, 1000) },
-          createdAt: { timestampValue: nowIso },
-          source: { stringValue: "order-notification-worker" }
-        }
-      })
-    }, 4000);
-    if (!res.ok) console.error("Log write failed status:", res.status, await res.text());
-  } catch (e) {
-    console.error("Log write failed:", e.message);
-  }
-}
-
-// লগের জন্য আলাদা করে Token নিবে — আগের Token ফেইল করলেও লগ যাইবো
-function logInBackground(ctx, env, logData) {
-  if (!ctx?.waitUntil) return;
-  ctx.waitUntil((async () => {
-    try {
-      const token = await getGoogleAccessToken(env);
-      await writeErrorLog(env, token, logData);
-    } catch (e) { console.error("Background log failed:", e.message); }
-  })());
-}
-
 function escapeHtml(value) {
   return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
@@ -243,10 +202,9 @@ export default {
       return jsonResponse({ success: false, message: "Notification could not be sent" }, 400, origin, env);
     }
 
-    // Token একবারই নেওয়া হবে, সব জায়গায় reuse — দ্রুত করার জন্য promise বানিয়ে রাখলাম
     const tokenPromise = getGoogleAccessToken(env);
 
-    // FAST: Rate Limit + Lock একসাথে (Promise.all)
+    // FAST: Rate Limit + Lock একসাথে
     let lockStub = null;
     try {
       const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
@@ -282,21 +240,17 @@ export default {
 
       const orderData = await getFirestoreDocument(env, accessToken, "landing_order", orderId);
       if (!orderData) {
-        logInBackground(ctx, env, tokenPromise, { orderId, landingUserId: "", step: "get_landing_order", error: "landing_order document not found (404)" });
         releaseLockBg();
         return jsonResponse({ success: false, message: "Notification could not be sent" }, 404, origin, env);
       }
 
       landingUserId = String(orderData.landingUserId || "").trim();
       if (!landingUserId || landingUserId.includes("/")) {
-        logInBackground(ctx, env, tokenPromise, { orderId, landingUserId, step: "validate_landingUserId", error: `Invalid landingUserId: ${landingUserId}` });
         releaseLockBg();
         return jsonResponse({ success: false, message: "Notification could not be sent" }, 400, origin, env);
       }
 
       const telegramConfig = await getFirestoreDocument(env, accessToken, "notification_telegrams", landingUserId);
-
-      // ⚠️ তোমার নিয়ম: কারো Telegram সেটাপ না থাকলে লগ লিখবে না — চুপচাপ ফেরত যাবে
       if (!telegramConfig) {
         releaseLockBg();
         return jsonResponse({ success: false, message: "Notification could not be sent" }, 404, origin, env);
@@ -304,8 +258,6 @@ export default {
 
       const botToken = String(telegramConfig.TELEGRAM_BOT_TOKEN || "").trim();
       const chatId = String(telegramConfig.TELEGRAM_CHAT_ID || "").trim();
-
-      // ⚠️ Token/ChatId ভুল ফরম্যাট হলেও এটা সেটাপের সমস্যা — লগ লিখবে না
       if (!BOT_TOKEN_REGEX.test(botToken) || !CHAT_ID_REGEX.test(chatId)) {
         releaseLockBg();
         return jsonResponse({ success: false, message: "Notification could not be sent" }, 400, origin, env);
@@ -314,14 +266,11 @@ export default {
       const messageHtml = buildTelegramMessage(orderId, orderData);
       await sendTelegramNotification(botToken, chatId, messageHtml);
 
-      // Lock complete ব্যাকগ্রাউন্ডে — রেসপন্স আটকাবে না
       if (lockStub && ctx?.waitUntil) ctx.waitUntil(lockStub.fetch("https://internal/complete", { method: "POST" }).catch(() => {}));
       return jsonResponse({ success: true, message: "Telegram notification sent successfully" }, 200, origin, env);
 
     } catch (err) {
       console.error("Order notification processing error:", err.message);
-      // আসল সমস্যা হলে logs-এ লিখবে
-      logInBackground(ctx, env, tokenPromise, { orderId, landingUserId, step: "send_notification", error: err.message });
       releaseLockBg();
       return jsonResponse({ success: false, message: "Notification could not be sent" }, 500, origin, env);
     }
