@@ -1,0 +1,23 @@
+name = "ghoti-order-notification"
+main = "src/index.js"
+compatibility_date = "2024-11-01"
+workers_dev = false
+
+routes = [
+  { pattern = "order-notification.ghotimarket.com/*", zone_name = "ghotimarket.com" }
+]
+
+[vars]
+ALLOWED_ORIGINS = "https://www.ghotimarket.com,https://ghotimarket.com,https://landing.ghotimarket.com"
+
+[[durable_objects.bindings]]
+name = "ORDER_LOCK"
+class_name = "OrderNotificationLock"
+
+[[durable_objects.bindings]]
+name = "RATE_LIMITER"
+class_name = "RateLimiter"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["OrderNotificationLock", "RateLimiter"]
