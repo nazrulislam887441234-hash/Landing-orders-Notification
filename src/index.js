@@ -130,17 +130,17 @@ async function getFirestoreDocument(env, accessToken, collectionPath, docId) {
   return decodeFirestoreDocument(await res.json());
 }
 
-// --- NEW: Firestore logs collection-এ আলাদা ডকুমেন্ট লেখা ---
+// --- NEW: গ্যারান্টি লগ লিখবে ---
 async function writeErrorLog(env, accessToken, { orderId, landingUserId, step, error }) {
   try {
     const projectId = env.FIREBASE_PROJECT_ID;
     if (!projectId) return;
-    // প্রতিবার আলাদা ডকুমেন্ট: orderId_timestamp_random
     const logId = `${orderId}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/logs/${encodeURIComponent(logId)}`;
+    // PATCH না, POST + documentId — এইটা ১০০% ডকুমেন্ট বানায়
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/logs?documentId=${encodeURIComponent(logId)}`;
     const nowIso = new Date().toISOString();
-    await fetchWithTimeout(url, {
-      method: "PATCH",
+    const res = await fetchWithTimeout(url, {
+      method: "POST",
       headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         fields: {
@@ -153,19 +153,20 @@ async function writeErrorLog(env, accessToken, { orderId, landingUserId, step, e
         }
       })
     }, 4000);
+    if (!res.ok) console.error("Log write failed status:", res.status, await res.text());
   } catch (e) {
     console.error("Log write failed:", e.message);
   }
 }
 
-// ব্যাকগ্রাউন্ডে লগ লেখা + Lock ছাড়া — রেসপন্স আটকাবে না
-function logInBackground(ctx, env, accessTokenPromise, logData) {
+// লগের জন্য আলাদা করে Token নিবে — আগের Token ফেইল করলেও লগ যাইবো
+function logInBackground(ctx, env, logData) {
   if (!ctx?.waitUntil) return;
   ctx.waitUntil((async () => {
     try {
-      const token = await accessTokenPromise;
+      const token = await getGoogleAccessToken(env);
       await writeErrorLog(env, token, logData);
-    } catch {}
+    } catch (e) { console.error("Background log failed:", e.message); }
   })());
 }
 
