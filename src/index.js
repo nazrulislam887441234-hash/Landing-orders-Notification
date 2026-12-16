@@ -1,6 +1,7 @@
 /**
  * GHOTI MARKET — Telegram Order Notification Cloudflare Worker
  * Endpoint: POST https://order-notification.ghotimarket.com/orders/{OrderId}
+ * MASTER BOT SYSTEM: Bot Token from ENV, Chat ID from Firestore
  */
 
 const ORDER_ID_REGEX = /^[A-Za-z0-9_-]{10,64}$/;
@@ -256,8 +257,10 @@ export default {
         return jsonResponse({ success: false, message: "Notification could not be sent" }, 404, origin, env);
       }
 
-      const botToken = String(telegramConfig.TELEGRAM_BOT_TOKEN || "").trim();
-      const chatId = String(telegramConfig.TELEGRAM_CHAT_ID || "").trim();
+      // ✅ CHANGED: Bot Token এখন Env থেকে, Chat ID আগের জায়গা থেকে
+      const botToken = String(env.TELEGRAM_BOT_TOKEN || "").trim();
+      const chatId = String(telegramConfig.TELEGRAM_CHAT_ID || telegramConfig.chatId || telegramConfig.CHAT_ID || "").trim();
+
       if (!BOT_TOKEN_REGEX.test(botToken) || !CHAT_ID_REGEX.test(chatId)) {
         releaseLockBg();
         return jsonResponse({ success: false, message: "Notification could not be sent" }, 400, origin, env);
